@@ -1,0 +1,1 @@
+This project goal is to create implementations of common data encodings. It is intended for my personal low-level CS learning and experimentation with encoding algorithms and so may not be the fastest or most efficient. I will hopefully keep this updated with future encodings etc. :)
