@@ -1,5 +1,7 @@
 const std = @import("std");
 const assert = @import("std").testing;
+const print_bits = @import("bits_printing.zig").print_bits;
+const buf_h = @import("buffer_helper.zig");
 
 pub const base64 = struct {
     _alphabet: []const u8 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/",
@@ -30,43 +32,23 @@ pub const base64 = struct {
         return result_chunk;
     }
     pub fn encode(self: base64, input_string: []const u8, allocator: std.mem.Allocator) ![]u8 {
-        // buffer
         const output_size = (input_string.len + 2) / 3 * 4;
 
         var output_string = try allocator.alloc(u8, output_size);
 
-        // var output_string: [output_size]u8 = undefined;
-        var i: usize = 0;
-        var out_pos: usize = 0;
-        while (i < input_string.len) {
-            var buffer_input: [3]u8 = [3]u8{ 0, 0, 0 };
+        var o: usize = 0;
+        var h: usize = 0;
+        while (o < input_string.len) {
+            var buff: [3]u8 = [3]u8{ 0, 0, 0 };
+            o += buf_h.read_to_buffer(u8, input_string, &buff, o);
 
-            var buffer_index: usize = 0;
-            while (buffer_index < buffer_input.len and i < input_string.len) {
-                buffer_input[buffer_index] = input_string[i];
-                buffer_index += 1;
-                i += 1;
-            }
-            var j: usize = 0;
-            const output_chunk = self.chunk_encoder(buffer_input);
-            // std.debug.print("Output chunk, {any}", .{output_chunk});
-            var converted_chunk: [4]u8 = undefined;
-            for (0..converted_chunk.len) |k| {
-                converted_chunk[k] = try self.char_at(output_chunk[k]);
+            var encoded_chunk = self.chunk_encoder(buff);
+            for (0..encoded_chunk.len) |i| {
+                encoded_chunk[i] = try self.char_at(encoded_chunk[i]);
             }
 
-            while (j < converted_chunk.len) {
-                if (out_pos >= output_string.len) {
-                    return error.OutputBufferTooSmall; // Or panic in debug
-                }
-                output_string[out_pos] = converted_chunk[j];
-                out_pos += 1;
-                j += 1;
-            }
-
-            // std.debug.print("buffer, {any}, with size {}\n", .{ buffer_input, buffer_input.len });
+            h += buf_h.append_to_output(u8, output_string, &encoded_chunk, h);
         }
-        // Add padding once at the end
         const padding_right = input_string.len % 3;
         if (padding_right == 1) {
             output_string[output_size - 1] = '=';
@@ -78,7 +60,129 @@ pub const base64 = struct {
 
         return output_string;
     }
+
+    pub fn decode(self: base64, encoded_string: []const u8, allocator: std.mem.Allocator) ![]u8 {
+        std.debug.print("input : ,{any}\n", .{encoded_string});
+        var padding_count: u8 = 0;
+        for (0..2) |i| {
+            if (encoded_string[encoded_string.len - 1 - i] == '=') {
+                padding_count += 1;
+            }
+        }
+        std.debug.print("padding count,{}", .{padding_count});
+
+        // outpuit string
+        const output_size = encoded_string.len / 4 * 3 - padding_count;
+        std.debug.print("output size: {}", .{output_size});
+
+        const output_string = try allocator.alloc(u8, output_size);
+
+        var i: usize = 0;
+        var out_pos: usize = 0;
+
+        while (i < encoded_string.len and out_pos < output_size) {
+            var buff: [4]u8 = [4]u8{ 0, 0, 0, 0 };
+            i += buf_h.read_to_buffer(u8, encoded_string, &buff, i);
+            for (0..buff.len) |j| {
+                buff[j] = try self.bit_at(buff[j]);
+            }
+            std.debug.print("current buff: {any}\n", .{buff});
+            var decode_chunk = self.chunk_decoder(buff);
+            out_pos += buf_h.append_to_output(u8, output_string, &decode_chunk, out_pos);
+            std.debug.print("output string ,{any}\n", .{output_string});
+        }
+
+        return output_string;
+    }
+
+    pub fn chunk_decoder(self: base64, encoded_chunk: [4]u8) [3]u8 {
+        // We need to create the new
+        _ = self;
+        var decoded_chunk: [3]u8 = undefined;
+        const mask_0 = encoded_chunk[1] >> 4 & 0b00000011;
+        const mask_1 = encoded_chunk[2] >> 2 & 0b00001111;
+        decoded_chunk[0] = (encoded_chunk[0] << 2) | mask_0;
+        decoded_chunk[1] = (encoded_chunk[1] << 4) | mask_1;
+        decoded_chunk[2] = (encoded_chunk[2] << 6) | encoded_chunk[3];
+        return decoded_chunk;
+    }
+
+    pub fn bit_at(self: base64, b64_encoded_char: u8) !u8 {
+        if (b64_encoded_char == '=') {
+            return 0b00000000;
+        }
+        var count: u8 = 0;
+        for (self._alphabet) |char| {
+            if (b64_encoded_char == char) {
+                return count;
+            }
+            count += 1;
+        }
+        return error.CharNotFound;
+    }
 };
+
+test "test base64-decoder - Success" {
+    var b64_test = base64{};
+    const allocator = std.testing.allocator;
+    const result = try b64_test.decode("Sm9yZGFu", allocator);
+    defer allocator.free(result);
+    const expected: []const u8 = "Jordan";
+    std.debug.print("Result, {s}\n", .{result});
+    std.debug.print("Expected, {s}\n", .{expected});
+
+    try assert.expectEqualStrings(expected, result);
+}
+
+test "test base64-decoder - Success - 3" {
+    var b64_test = base64{};
+    const allocator = std.testing.allocator;
+    const result = try b64_test.decode("Sm9yZGFu", allocator);
+    defer allocator.free(result);
+    const expected: []const u8 = "Jordan";
+    std.debug.print("Result, {s}\n", .{result});
+    std.debug.print("Expected, {s}\n", .{expected});
+
+    try assert.expectEqualStrings(expected, result);
+}
+
+test "test base64-decoder - Success - longer" {
+    var b64_test = base64{};
+    const allocator = std.testing.allocator;
+    const result = try b64_test.decode("Sm9yZGE=", allocator);
+    defer allocator.free(result);
+    const expected: []const u8 = "Jorda";
+    std.debug.print("Result, {s}\n", .{result});
+    std.debug.print("Expected, {s}\n", .{expected});
+
+    try assert.expectEqualStrings(expected, result);
+}
+
+test "test chunk-decoder - success" {
+    var b64 = base64{};
+    const input: [4]u8 = [4]u8{ 63, 63, 63, 63 };
+    const result = b64.chunk_decoder(input);
+    const expected: [3]u8 = [3]u8{ 255, 255, 255 };
+    std.debug.print("Result, {any}\n", .{result});
+    std.debug.print("Expected, {any}\n", .{expected});
+    try assert.expectEqual(expected, result);
+}
+
+test "test chunk-decoder - success -varied" {
+    var b64 = base64{};
+    const input: [4]u8 = [4]u8{ 19, 22, 5, 46 };
+    const result = b64.chunk_decoder(input);
+    const expected: [3]u8 = [3]u8{ 77, 97, 110 };
+    std.debug.print("Result, {any}\n", .{result});
+    std.debug.print("Expected, {any}\n", .{expected});
+    try assert.expectEqual(expected, result);
+}
+
+test "test bit_at reverse of (char_at) - Success" {
+    var b64 = base64{};
+    const result = try b64.bit_at('B');
+    try assert.expectEqual(1, result);
+}
 
 test "Get char from provided position -SUCCESS" {
     var base64_test = base64{};
@@ -145,4 +249,14 @@ test "test baseencoder - Long string - Success" {
     std.debug.print("Expected, {s}\n", .{expected});
 
     try assert.expectEqualStrings(expected, result);
+}
+
+test "chunk-decoder - varied" {
+    var b64 = base64{};
+
+    // TWFu -> Man
+    const t_w_f_u: [4]u8 = [4]u8{ 19, 22, 5, 46 };
+    const res1 = b64.chunk_decoder(t_w_f_u);
+    const want1: [3]u8 = [3]u8{ 77, 97, 110 };
+    try assert.expectEqual(want1, res1);
 }
